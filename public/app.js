@@ -10,6 +10,7 @@ import {
   PoseLandmarker,
   DrawingUtils,
 } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+import { authFetch } from "./auth.js";
 import { coach } from "./coach.js";
 import { EXERCISES, RepCounter, visibleAngle } from "./reps.js";
 import {
@@ -126,11 +127,18 @@ async function endSession(reason) {
   chime(banner.chime);
 
   if (shouldLogSession(done)) {
-    fetch("/api/session", {
+    authFetch("/api/session", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(sessionPayload(done, reason)),
-    }).then((r) => r.json()).then(renderStats).catch(() => {});
+    })
+      .then((r) => {
+        // A refused save has no stats in it. Keep the old numbers and say so.
+        if (!r.ok) throw new Error(`save refused: ${r.status}`);
+        return r.json();
+      })
+      .then(renderStats)
+      .catch(() => setStatus("set not saved: reload this page"));
   }
 
   const line = banner.attention

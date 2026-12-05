@@ -3,6 +3,8 @@
 // lines come fresh from a local `claude -p` Haiku call (see /api/quip),
 // and these banks become the offline fallback.
 
+import { authFetch } from "./auth.js";
+
 export const LINES = {
   start: [
     "Claude's typing. Drop.",
@@ -58,7 +60,7 @@ async function quip(moment, reps, exercise) {
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 6500);
-    const res = await fetch(
+    const res = await authFetch(
       `/api/quip?moment=${encodeURIComponent(moment)}&reps=${reps}&exercise=${encodeURIComponent(exercise)}`,
       { signal: controller.signal }
     );

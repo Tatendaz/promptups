@@ -17,17 +17,60 @@ tab goes dark.
 
 ## Ports and environment variables
 
-`--port=N` (or `PROMPTUPS_PORT`) moves the server off the default `7887`, but
-`init` bakes the port into the three `curl` commands it writes
-([`bin/promptups.js`](../bin/promptups.js)). So `init` on the default and then
-`--port=8000` leaves you with a server nobody is talking to and no error
-anywhere. Re-running `init --port=8000` will *not* repair it — it sees hooks
-already installed and exits. To move ports: `uninstall`, then `init
---port=8000`, then start on 8000. (`--yes` skips the `init` confirmation.)
+`--port=N` (or `PROMPTUPS_PORT`) moves the server off the default `7887`, and
+`init` bakes that port into the three `curl` commands it writes
+([`bin/promptups.js`](../bin/promptups.js)). So the hooks and the server have to
+agree on it.
+
+**Re-running `init --port=8000` now repairs a mismatch.** `init` compares each
+installed hook against what it would write today and offers to rewrite the ones
+that differ, so a changed port and a hook predating the access token are both
+fixed the same way. (This used to be a trap: `init` saw hooks already installed,
+said so, and exited — leaving you pointed at a port nobody was serving, with no
+error anywhere. `uninstall` then `init` was the only way out.) `--yes` skips the
+confirmation.
 
 Session data lives in `sessions.json` under `$PROMPTUPS_DATA_DIR`, defaulting
 to `~/.promptups` — the same resolution [`server.js`](../server.js) uses and the
 same one the README's uninstall snippet honours.
+
+## The access token
+
+The server mints a random token on every start and writes it to `token` in that
+same directory, readable only by you (`0600`). The endpoints that change
+something — `/promptups/start`, `/promptups/stop`, `POST /api/session` and
+`/api/quip` — require it. The workout page gets it because the server injects it
+into the page it serves; the hooks get it by reading the file at call time,
+which is why a restart does not mean re-running `init`.
+
+The checks in [Requests from other websites](#requests-from-other-websites)
+already stop a web page in a current browser. The token is a second lock on
+the same door. It covers a browser old enough to send neither `Sec-Fetch-Site`
+nor `Origin` on a plain `GET` (Safari before 16.4), and it still holds if one
+of those header checks has a fault. `start` and `stop` also refuse anything but
+`POST` now, with a `405`.
+
+**The token does not stop another program on your machine.** The server puts
+the token into the page it serves, and any local program can ask for that
+page, read the token, and use it. The `0600` on the file does not change that.
+
+**If you installed the hooks before this landed, re-run `promptups init`.** It
+now detects out-of-date hooks and offers to rewrite them, and `promptups start`
+prints `Hooks: OUT OF DATE` when it sees them. Without that, an old hook is
+rejected and Claude Code never shows it, because the hooks are written to fail
+quietly — your sets would simply stop counting.
+
+Three limits to know:
+
+- **One server per data dir.** Each start replaces the `token` file, and the
+  hooks read that file. A second server on the same `PROMPTUPS_DATA_DIR` takes
+  the hooks away from the first, so give each its own directory. A start that
+  fails because the port is in use does not touch the file.
+- **Use the same `PROMPTUPS_DATA_DIR` for `init` and `start`.** `init` writes
+  the path of the token file into the hook commands.
+- **A workout page left open across a restart keeps working.** Its token is
+  the old one, so its first request gets a `401`; the page then reads itself
+  again for the new token and repeats the request once.
 
 ## The Notification trade-off
 
@@ -105,7 +148,11 @@ browser can still send it requests. Two checks in
 - On `/promptups/*`, `/api/*` and `/events`, a request that a browser marks as
   coming from another site (`Sec-Fetch-Site` other than `same-origin` or
   `none`, or a foreign `Origin`) gets a `403`. The hooks are `curl` calls,
-  which send neither header, so they keep working with no re-`init`.
+  which send neither header, so these two checks never refuse them.
+
+Both checks run before [the access token](#the-access-token) is looked at, on
+every request. The `Host` check is also what keeps the token away from a
+rebound page: that page is refused `index.html`, which is where the token is.
 
 The workout page itself stays open to links from other sites. Serving HTML to
 another site's page gives that page nothing, because the browser does not let
