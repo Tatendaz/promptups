@@ -157,4 +157,5 @@ minor and all fixed:
 
 The backup review of `7085e02` passed with one low finding, fixed: the fix
 command in the `start` banner now also carries `PROMPTUPS_DATA_DIR` and
-`PROMPTUPS_SETTINGS` when they are set, as `init` needs the same values.
+`PROMPTUPS_SETTINGS` when they are set, as `init` needs the same values. A
+second pass asked for both as full paths; done.

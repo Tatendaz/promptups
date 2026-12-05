@@ -129,12 +129,14 @@ function eventStatus(settings, event) {
 // The command that repairs the hooks, as shown by `start`. It names this file
 // by its full path, so it works from any folder and for an installed copy. It
 // names the port too: a plain `init` would write hooks for the default one.
-// The same holds for the two folders: `init` writes the token path into the
+// The same holds for the two paths: `init` writes the token path into the
 // hooks, so it must see the PROMPTUPS_DATA_DIR that this `start` was given.
+// Both are written out in full, because a relative one would point somewhere
+// else when the command is run from another folder.
 const INIT_COMMAND = [
   ...["PROMPTUPS_DATA_DIR", "PROMPTUPS_SETTINGS"]
     .filter((name) => process.env[name])
-    .map((name) => `${name}=${shellQuote(process.env[name])}`),
+    .map((name) => `${name}=${shellQuote(path.resolve(process.env[name]))}`),
   `node ${shellQuote(fileURLToPath(import.meta.url))} init`,
   ...(PORT === DEFAULT_PORT ? [] : [`--port=${PORT}`]),
 ].join(" ");
