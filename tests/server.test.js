@@ -260,6 +260,15 @@ test("a character split across two chunks of the body is kept whole", async () =
   assert.equal(onDisk.at(-1).exercise, "café squats");
 });
 
+test("a start that cannot get the port leaves the token file alone", async () => {
+  // `promptups` run twice by mistake: the second one fails on the busy port.
+  // The hooks read this file, so it must still hold the running server's token.
+  const second = startServer(server.address().port);
+  const err = await new Promise((resolve) => second.once("error", resolve));
+  assert.equal(err.code, "EADDRINUSE");
+  assert.equal(fs.readFileSync(TOKEN_FILE, "utf8"), TOKEN);
+});
+
 test("a second server in the same process does not change this one's token", async () => {
   const second = startServer(0);
   await new Promise((resolve) => second.on("listening", resolve));

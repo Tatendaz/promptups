@@ -63,7 +63,7 @@ That third row means a permission prompt mid-squat ends your set early — count
 
 Each hook is a `curl` with a 1-second timeout that ignores failure, so Claude Code behaves identically whether PromptUps is running or not. The page listens on a server-sent-events stream and does everything else itself.
 
-The hooks send an access token that the server writes to a file only you can read, so no other program or web page can start your sets. If you installed the hooks before the token existed, run `node bin/promptups.js init` once more: [docs/usage.md](docs/usage.md#the-access-token).
+The hooks send an access token that the server makes new on every start. It is a second lock against a web page that tries to start your sets or write to your stats. If you installed the hooks before the token existed, run `node bin/promptups.js init` once more: [docs/usage.md](docs/usage.md#the-access-token).
 
 ## The coach
 

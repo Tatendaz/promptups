@@ -189,23 +189,22 @@ function isEndpoint(pathname) {
 // ---------------------------------------------------------------------------
 // Capability token.
 //
-// The two checks above stop a web page. They do not stop another program on
-// this machine, and an old browser sends neither header on a plain GET. The
-// token is what makes "can reach it" different from "may use it".
+// The two checks above stop a web page in a current browser. The token is a
+// second lock: an old browser sends neither header on a plain GET, and a fault
+// in either check would otherwise leave nothing. It is not a lock against
+// another program on this machine, which can read the token from index.html.
 //
 // One server per data dir: every start writes a new token to TOKEN_FILE, and
 // the hooks read that file. A second server on the same PROMPTUPS_DATA_DIR
 // takes the hooks away from the first. Give each its own data dir.
 // ---------------------------------------------------------------------------
 
-function mintToken() {
-  const token = crypto.randomBytes(32).toString("hex"); // 256 bits
+function writeTokenFile(token) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
   fs.writeFileSync(TOKEN_FILE, token, { mode: 0o600 });
   // `mode` above only applies when the file is created. An existing file keeps
   // its old permissions, so narrow them explicitly every time.
   fs.chmodSync(TOKEN_FILE, 0o600);
-  return token;
 }
 
 function tokenMatches(supplied, token) {
@@ -253,7 +252,7 @@ function authorize(req, res, token, pathname) {
 export function startServer(port) {
   // Held by this server only, so a second startServer() in one process cannot
   // change what this one accepts.
-  const token = mintToken();
+  const token = crypto.randomBytes(32).toString("hex"); // 256 bits
 
   const server = http.createServer(async (req, res) => {
     try {
@@ -378,6 +377,11 @@ export function startServer(port) {
     }
   }, 25_000).unref();
 
+  // The file is written only once the port is ours. Run `promptups` twice by
+  // mistake and the second one fails to bind; had it written the file first,
+  // the hooks would now send a token the running server does not know. No
+  // request can arrive before this, so nothing is refused in the gap.
+  server.once("listening", () => writeTokenFile(token));
   server.listen(port, "127.0.0.1");
   return server;
 }

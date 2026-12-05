@@ -15,7 +15,7 @@ const page = (value) => ({
 function server(validToken, pageResponse) {
   const calls = [];
   const fetchImpl = async (url, init = {}) => {
-    calls.push({ url, authorization: init.headers?.authorization, cache: init.cache });
+    calls.push({ url, authorization: init.headers?.authorization, cache: init.cache, signal: init.signal });
     if (url === "/") return pageResponse();
     return { status: init.headers?.authorization === `Bearer ${validToken}` ? 200 : 401 };
   };
@@ -53,9 +53,9 @@ test("authFetch reads the new token from the page and tries once more", async ()
   );
   assert.equal(res.status, 200);
   assert.deepEqual(calls, [
-    { url: "/api/session", authorization: undefined, cache: undefined },
-    { url: "/", authorization: undefined, cache: "no-store" },
-    { url: "/api/session", authorization: "Bearer new-token", cache: undefined },
+    { url: "/api/session", authorization: undefined, cache: undefined, signal: undefined },
+    { url: "/", authorization: undefined, cache: "no-store", signal: undefined },
+    { url: "/api/session", authorization: "Bearer new-token", cache: undefined, signal: undefined },
   ]);
 });
 
@@ -72,4 +72,26 @@ test("authFetch does not loop when the page still has the token that was refused
   const res = await authFetch("/api/session", { method: "POST" }, fetchImpl);
   assert.equal(res.status, 401);
   assert.deepEqual(calls.map((c) => c.url), ["/api/session", "/"]);
+});
+
+test("the caller's abort signal covers the look at the page too", async () => {
+  // coach.js gives up after 6.5 seconds. A page that does not answer must not
+  // hold it longer than that.
+  const { calls, fetchImpl } = server("another-token", () => page("new-token"));
+  const { signal } = new AbortController();
+  await authFetch("/api/quip?moment=done", { signal }, fetchImpl);
+  assert.equal(calls.find((c) => c.url === "/").signal, signal);
+});
+
+test("two requests refused at the same moment both go through", async () => {
+  // A set that ends sends the session and asks for a coach line together. The
+  // one that reads the page second finds the token already changed; it must
+  // still try again with it. Keep this test last: it changes the kept token.
+  const { calls, fetchImpl } = server("third-token", () => page("third-token"));
+  const [a, b] = await Promise.all([
+    authFetch("/api/session", { method: "POST" }, fetchImpl),
+    authFetch("/api/quip?moment=done", {}, fetchImpl),
+  ]);
+  assert.deepEqual([a.status, b.status], [200, 200]);
+  assert.equal(calls.filter((c) => c.authorization === "Bearer third-token").length, 2);
 });

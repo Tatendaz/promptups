@@ -44,10 +44,15 @@ into the page it serves; the hooks get it by reading the file at call time,
 which is why a restart does not mean re-running `init`.
 
 The checks in [Requests from other websites](#requests-from-other-websites)
-stop a web page. The token covers what they leave: another program on your
-machine, another user account on a shared machine, and a browser old enough to
-send neither `Sec-Fetch-Site` nor `Origin` on a plain `GET` (Safari before
-16.4). `start` and `stop` also refuse anything but `POST` now, with a `405`.
+already stop a web page in a current browser. The token is a second lock on
+the same door. It covers a browser old enough to send neither `Sec-Fetch-Site`
+nor `Origin` on a plain `GET` (Safari before 16.4), and it still holds if one
+of those header checks has a fault. `start` and `stop` also refuse anything but
+`POST` now, with a `405`.
+
+**The token does not stop another program on your machine.** The server puts
+the token into the page it serves, and any local program can ask for that
+page, read the token, and use it. The `0600` on the file does not change that.
 
 **If you installed the hooks before this landed, re-run `promptups init`.** It
 now detects out-of-date hooks and offers to rewrite them, and `promptups start`
@@ -59,7 +64,8 @@ Three limits to know:
 
 - **One server per data dir.** Each start replaces the `token` file, and the
   hooks read that file. A second server on the same `PROMPTUPS_DATA_DIR` takes
-  the hooks away from the first, so give each its own directory.
+  the hooks away from the first, so give each its own directory. A start that
+  fails because the port is in use does not touch the file.
 - **Use the same `PROMPTUPS_DATA_DIR` for `init` and `start`.** `init` writes
   the path of the token file into the hook commands.
 - **A workout page left open across a restart keeps working.** Its token is

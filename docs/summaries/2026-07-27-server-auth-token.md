@@ -74,9 +74,13 @@ were too long and too dense to follow. Shorter answers, plainer language.
   and removed the branch's own `Origin` check, which did the same job.
 - Fixed the five review findings and one more fault (an open page after a
   server restart). The feature entry lists them.
-- Added 12 tests. Put the old `bin/promptups.js` back and saw the 3 new CLI
+- Added 15 tests. Put the old `bin/promptups.js` back and saw the 3 new CLI
   tests fail, then restored it. Broke `readBody` on purpose and saw the
   split-character test fail.
+- Ran the CodeRabbit CLI review. It found 3 major and 1 minor. Fixed 3 of them
+  with a test each, and saw each test fail on the unfixed code. The fourth
+  (any local program can read the token from the page) is a limit of the
+  design in issue #7; `docs/usage.md` now states it.
 - Ran a real server on a random port with a throwaway data dir and settings
   file: an old hook got `401` and the warning, `init` rewrote it, the new hook
   got `200`, a foreign `Origin` with the right token `403`, a `GET` `405`, a
@@ -91,4 +95,7 @@ were too long and too dense to follow. Shorter answers, plainer language.
   the open-page fault, but it drops a property the issue lists.
 - **A merge commit, not a rebase.** It needs no force-push, and the PR is
   squashed on merge.
+- **No launch key for the page in this change.** It would stop local programs,
+  but it changes how the page is opened, and issue #7 accepts a token in the
+  page. The feature entry describes the follow-up.
 - **`/events` stays open**, as before. #17 already refuses it to other sites.

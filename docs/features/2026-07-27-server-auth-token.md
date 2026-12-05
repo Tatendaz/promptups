@@ -7,8 +7,8 @@
 Closes #7. The server now mints a random token at startup and requires it on
 `/promptups/start`, `/promptups/stop`, `POST /api/session` and `/api/quip`,
 alongside POST-only methods on `start` and `stop`. Read-only endpoints stay open.
-Tests: 67 on `main` → 93 (14 in `tests/server.test.js`, 6 in `tests/cli.test.js`,
-6 in the new `tests/auth.test.js`).
+Tests: 67 on `main` → 96 (15 in `tests/server.test.js`, 6 in `tests/cli.test.js`,
+8 in the new `tests/auth.test.js`).
 
 ## Motivation
 `server.js` had no authentication and no `Origin` validation anywhere. The port
@@ -29,7 +29,7 @@ controls. No RCE and no camera access — but none of it required a bug either.
 
 ## What changed
 - **`server.js`** — token minted from `crypto.randomBytes(32)` at startup, written
-  `0600` to `token` in `$PROMPTUPS_DATA_DIR`, and held inside `startServer()` so
+  `0600` to `token` in `$PROMPTUPS_DATA_DIR` once the port is bound, and held inside `startServer()` so
   a second server in the same process cannot change it. Compared with
   `timingSafeEqual`. `authorize()` checks the bearer token and answers before any
   body is read. `start`/`stop` are POST-only. `/api/session` gained a 64 KB body
@@ -46,19 +46,19 @@ controls. No RCE and no camera access — but none of it required a bug either.
   the command for its own event and offers to rewrite the ones that differ. It
   also leaves one PromptUps hook per event when it finds copies. The token path
   is shell-quoted.
-- **`tests/server.test.js`** — 14 new tests: no token, wrong token (including one
+- **`tests/server.test.js`** — 15 new tests: no token, wrong token (including one
   of the right length), foreign origin, allowed origins, GET on start/stop, file
   mode, meta injection and `no-store`, oversized body, record sanity, a
-  character split across two chunks, a second server in one process, the page
-  helper against the real server, quip auth, and that read-only endpoints stay
-  open.
+  character split across two chunks, a start on a busy port, a second server in
+  one process, the page helper against the real server, quip auth, and that
+  read-only endpoints stay open.
 - **`tests/cli.test.js`** — 6 new tests: hooks from before the token, hooks on
   another port, a current install left alone, a hook under the wrong event,
   copies of a hook, and the real hook command run in a shell with a `'` in the
   data dir path.
-- **`tests/auth.test.js`** (new) — 6 tests for `authFetch()`: no token, a page
+- **`tests/auth.test.js`** (new) — 8 tests for `authFetch()`: no token, a page
   that cannot be read, a new token read and used, the token kept for the next
-  call, and no retry loop.
+  call, no retry loop, the abort signal, and two requests refused together.
 - **`docs/usage.md`** — the access token section and its three limits.
 
 ## Notes
@@ -94,10 +94,18 @@ with `main` and now keeps both:
 - The `Host` check answers the backup review's one medium finding: a
   DNS-rebound page is refused `index.html`, so it cannot read the token.
 
-What the token still adds on top of #17: another local program or user account
-cannot call the endpoints, and a browser that sends neither `Sec-Fetch-Site`
-nor `Origin` on a `GET` (Safari before 16.4) can no longer fire `start` or
-`/api/quip` from an `<img>` tag.
+What the token still adds on top of #17: a browser that sends neither
+`Sec-Fetch-Site` nor `Origin` on a `GET` (Safari before 16.4) can no longer fire
+`start` or `/api/quip` from an `<img>` tag, and the endpoints stay shut if one
+of the header checks has a fault.
+
+**What it does not add.** The notes on #17 say this branch stops another local
+program from calling the endpoints. It does not. The token is in `index.html`,
+and any local program can fetch that page and read it. Closing that needs a
+secret that only `promptups start` gives to the browser it opens (a one-time
+key in the URL, traded for a cookie). That changes how the page is opened, so
+it is left for its own change. The hooks already send the token, so that change
+will not need another `init`.
 
 Review findings fixed in the same pass:
 
@@ -113,7 +121,16 @@ Review findings fixed in the same pass:
 - Copies of a hook under one event were all rewritten and all kept (backup
   review, low).
 
-One fault was not in either review. The token is new on every start, and an
+The CodeRabbit CLI review on 2026-12-05 added three more, all fixed:
+
+- A second `promptups` on a busy port replaced the token file before it failed
+  to bind, so the running server's hooks got a `401` from then on. The file is
+  now written after the port is bound.
+- Two requests refused at the same moment: the second one found the token
+  already changed and gave up. It now compares with the token it sent.
+- The fetch of the page for a new token ignored the caller's abort signal.
+
+One fault was not in the first two reviews. The token is new on every start, and an
 open workout page reconnects to a restarted server by itself, so the page kept
 an old token: every set after a restart got a `401` and was not saved, with no
 message. `authFetch()` fixes this.
