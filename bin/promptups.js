@@ -11,6 +11,7 @@ import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { startServer, TOKEN_FILE } from "../server.js";
 
 const args = process.argv.slice(2);
@@ -74,23 +75,30 @@ if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) {
   console.error(`Invalid port ${JSON.stringify(opt("port", process.env.PROMPTUPS_PORT))}: use --port=1-65535.`);
   process.exit(1);
 }
-const MARKER = "/promptups/"; // identifies our hook commands for idempotent install/uninstall
+// Identifies our hook commands for install, repair and uninstall: a curl call
+// to the start or stop endpoint on this machine. A bare "/promptups/" is not
+// enough. It also matches a hook of your own that only names a folder, such as
+// `cat ~/code/promptups/notes.md`, and `init` would then rewrite that hook.
+const OUR_HOOK = /\bcurl\b.*\bhttp:\/\/(127\.0\.0\.1|localhost):\d+\/promptups\/(start|stop)\b/;
+const isOurs = (h) => OUR_HOOK.test(String(h.command));
 const SETTINGS = process.env.PROMPTUPS_SETTINGS || path.join(os.homedir(), ".claude", "settings.json");
 
 // The server mints a token at startup and writes it 0600 to TOKEN_FILE; the
 // hook reads it at call time rather than baking the value in, so a restart (new
-// token) does not require rewriting settings.json. The token never appears in
-// the command line of a long-lived process — `$(cat ...)` is expanded by the
-// shell into curl's argv for the length of one 1-second request. Baking the
-// literal token into settings.json would instead leave it on disk in a
-// world-readable file.
+// token) does not require rewriting settings.json. Baking the literal token
+// into settings.json would also leave it on disk in a world-readable file.
+//
+// The token reaches curl on stdin, as a config line (`-K -`), and never as an
+// argument: any user on the machine can read another process's arguments with
+// `ps`. `printf` is a shell builtin, so it starts no process of its own.
+//
 // The path sits inside single quotes in a shell command. A quote in the path
 // (a home folder like /Users/o'brien) would end the string early, and the hook
 // would then fail with no message because of `|| true`.
 const shellQuote = (text) => `'${String(text).replace(/'/g, `'\\''`)}'`;
-const AUTH = `-H "Authorization: Bearer $(cat ${shellQuote(TOKEN_FILE)} 2>/dev/null)"`;
+const AUTH = `printf 'header = "Authorization: Bearer %s"' "$(cat ${shellQuote(TOKEN_FILE)} 2>/dev/null)"`;
 const hook = (pathAndQuery) =>
-  `curl -s -m 1 -X POST ${AUTH} 'http://127.0.0.1:${PORT}${pathAndQuery}' >/dev/null 2>&1 || true`;
+  `${AUTH} | curl -s -m 1 -X POST -K - 'http://127.0.0.1:${PORT}${pathAndQuery}' >/dev/null 2>&1 || true`;
 
 const HOOK_EVENTS = {
   UserPromptSubmit: hook("/promptups/start"),
@@ -98,7 +106,7 @@ const HOOK_EVENTS = {
   Notification: hook("/promptups/stop?reason=attention"),
 };
 
-// A hook that matches MARKER is ours, but "ours" is not the same as "still
+// A hook that matches OUR_HOOK is ours, but "ours" is not the same as "still
 // works": it may predate the token, point at a port we are no longer serving,
 // or sit under the wrong event. Current means byte-identical to what we would
 // write for that event right now, which catches all three with one rule.
@@ -107,7 +115,7 @@ const isCurrent = (command, event) => String(command) === HOOK_EVENTS[event];
 // Our hooks under one event, in file order.
 const oursFor = (settings, event) =>
   (settings.hooks?.[event] || []).flatMap((e) =>
-    (e.hooks || []).filter((h) => String(h.command).includes(MARKER))
+    (e.hooks || []).filter(isOurs)
   );
 
 // "none" | "stale" | "current" for one event. More than one of our hooks under
@@ -117,6 +125,12 @@ function eventStatus(settings, event) {
   if (ours.length === 0) return "none";
   return ours.length === 1 && isCurrent(ours[0].command, event) ? "current" : "stale";
 }
+
+// The command that repairs the hooks, as shown by `start`. It names this file
+// by its full path, so it works from any folder and for an installed copy. It
+// names the port too: a plain `init` would write hooks for the default one.
+const INIT_COMMAND =
+  `node ${shellQuote(fileURLToPath(import.meta.url))} init` + (PORT === DEFAULT_PORT ? "" : ` --port=${PORT}`);
 
 function readSettings() {
   try {
@@ -214,7 +228,7 @@ async function uninstall() {
   for (const event of Object.keys(settings.hooks)) {
     const before = settings.hooks[event].length;
     settings.hooks[event] = settings.hooks[event].filter(
-      (e) => !(e.hooks || []).some((h) => String(h.command).includes(MARKER))
+      (e) => !(e.hooks || []).some(isOurs)
     );
     removed += before - settings.hooks[event].length;
     if (settings.hooks[event].length === 0) delete settings.hooks[event];
@@ -238,9 +252,8 @@ function start() {
   AI coach:      ${process.env.PROMPTUPS_AI_COACH === "1" ? "on (claude -p, haiku)" : "off (pass --ai-coach)"}
   Hooks:         ${{
     current: "installed",
-    // Name the port: a plain `init` would write hooks for the default one.
-    stale: `OUT OF DATE or incomplete — sets will not count.\n                 Fix: node bin/promptups.js init${PORT === DEFAULT_PORT ? "" : ` --port=${PORT}`}`,
-    none: "not installed — run: node bin/promptups.js init",
+    stale: `OUT OF DATE or incomplete — sets will not count.\n                 Fix: ${INIT_COMMAND}`,
+    none: `not installed — run: ${INIT_COMMAND}`,
   }[hookStatus()]}
 
   Prompt Claude in another terminal. Then move.

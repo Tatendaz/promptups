@@ -30,6 +30,9 @@ const countOurHooks = (settings) =>
 // otherwise hang the whole suite instead of failing.
 const RUN_TIMEOUT = 10_000;
 
+// Two tests run a hook command in a real shell. Windows has no `sh`.
+const NO_SHELL = process.platform === "win32" && "needs sh and curl";
+
 // --- hook freshness (issue #7) -------------------------------------------
 // A hook that predates the token, points at another port, or is only partly
 // installed all fail the same way: silently, because the commands end in
@@ -125,7 +128,7 @@ test("init leaves one hook per event when it finds copies", async () => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test("the hook sends the token even when the data dir has a quote in its name", async () => {
+test("the hook sends the token even when the data dir has a quote in its name", { skip: NO_SHELL }, async () => {
   // Run the real hook command in a real shell, against a server that records
   // what arrives. A path like /Users/o'brien used to end the quoted string.
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "promptups-o'brien-"));
@@ -146,7 +149,9 @@ test("the hook sends the token even when the data dir has a quote in its name", 
     });
     const settings = JSON.parse(fs.readFileSync(file, "utf8"));
     // No `|| true` and no redirect, so a shell syntax error fails the test.
-    const command = settings.hooks.UserPromptSubmit[0].hooks[0].command.replace(" >/dev/null 2>&1 || true", "");
+    const full = settings.hooks.UserPromptSubmit[0].hooks[0].command;
+    const command = full.replace(" >/dev/null 2>&1 || true", "");
+    assert.notEqual(command, full, "the test must run the hook without its error mask");
     await run("sh", ["-c", command], { timeout: RUN_TIMEOUT });
     assert.deepEqual(seen, [["POST", "/promptups/start", "Bearer token-from-file"]]);
   } finally {
@@ -154,6 +159,62 @@ test("the hook sends the token even when the data dir has a quote in its name", 
     fs.rmSync(dir, { recursive: true, force: true });
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
+});
+
+test("the hook gives curl the token on stdin, never as an argument", { skip: NO_SHELL }, async () => {
+  // Any user on the machine can read another process's arguments with `ps`.
+  // A stand-in `curl`, first on PATH, records what the hook hands it.
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "promptups-argv-"));
+  fs.writeFileSync(path.join(dataDir, "token"), "secret-token-value");
+  const fakeBin = path.join(dataDir, "bin");
+  fs.mkdirSync(fakeBin);
+  fs.writeFileSync(
+    path.join(fakeBin, "curl"),
+    `#!/bin/sh\nprintf '%s\\n' "$@" > '${dataDir}/argv'\ncat > '${dataDir}/stdin'\n`,
+    { mode: 0o755 }
+  );
+
+  const { dir, file, env } = tempSettings({});
+  try {
+    await run("node", [bin, "init", "--yes"], {
+      env: { ...env, PROMPTUPS_DATA_DIR: dataDir },
+      timeout: RUN_TIMEOUT,
+    });
+    const command = JSON.parse(fs.readFileSync(file, "utf8")).hooks.Stop[0].hooks[0].command;
+    await run("sh", ["-c", command], {
+      env: { ...process.env, PATH: `${fakeBin}${path.delimiter}${process.env.PATH}` },
+      timeout: RUN_TIMEOUT,
+    });
+    const argv = fs.readFileSync(path.join(dataDir, "argv"), "utf8");
+    assert.match(argv, /promptups\/stop\?reason=done/, "the stand-in curl was the one that ran");
+    assert.doesNotMatch(argv, /secret-token-value/, "the token must not be in curl's arguments");
+    assert.equal(
+      fs.readFileSync(path.join(dataDir, "stdin"), "utf8"),
+      'header = "Authorization: Bearer secret-token-value"'
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("init and uninstall leave alone a hook that only names a promptups folder", async () => {
+  // "/promptups/" is in the path, but this is not a call to the server.
+  const mine = "cat /home/alice/promptups/notes.md";
+  const { dir, file, env } = tempSettings({
+    hooks: { Stop: [{ hooks: [{ type: "command", command: mine }] }] },
+  });
+  const commands = () =>
+    (JSON.parse(fs.readFileSync(file, "utf8")).hooks?.Stop || []).flatMap((e) => e.hooks.map((h) => h.command));
+
+  const { stdout } = await run("node", [bin, "init", "--yes"], { env, timeout: RUN_TIMEOUT });
+  assert.match(stdout, /adds 3 hook/i, "the user's hook must not count as one of ours");
+  assert.equal(commands().length, 2);
+  assert.equal(commands()[0], mine);
+
+  await run("node", [bin, "uninstall"], { env, timeout: RUN_TIMEOUT });
+  assert.deepEqual(commands(), [mine]);
+  fs.rmSync(dir, { recursive: true, force: true });
 });
 
 test("a relative data dir becomes a full path in the hook", async () => {

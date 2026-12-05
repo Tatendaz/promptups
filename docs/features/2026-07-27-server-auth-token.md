@@ -7,7 +7,7 @@
 Closes #7. The server now mints a random token at startup and requires it on
 `/promptups/start`, `/promptups/stop`, `POST /api/session` and `/api/quip`,
 alongside POST-only methods on `start` and `stop`. Read-only endpoints stay open.
-Tests: 67 on `main` → 97 (15 in `tests/server.test.js`, 7 in `tests/cli.test.js`,
+Tests: 67 on `main` → 99 (15 in `tests/server.test.js`, 9 in `tests/cli.test.js`,
 8 in the new `tests/auth.test.js`).
 
 ## Motivation
@@ -41,8 +41,8 @@ controls. No RCE and no camera access — but none of it required a bug either.
   `authFetch()` sends the token and, on a `401`, reads the page again for the
   current token and repeats the request once.
 - **`public/app.js`, `public/coach.js`** — make their two calls through `authFetch()`.
-- **`bin/promptups.js`** — hooks read the token file at call time via `$(cat ...)`,
-  so a restart doesn't require re-running `init`. `init` compares each hook with
+- **`bin/promptups.js`** — hooks read the token file at call time and pass it to
+  `curl` on stdin (`-K -`), so a restart doesn't require re-running `init`. `init` compares each hook with
   the command for its own event and offers to rewrite the ones that differ. It
   also leaves one PromptUps hook per event when it finds copies. The token path
   is shell-quoted.
@@ -52,10 +52,11 @@ controls. No RCE and no camera access — but none of it required a bug either.
   character split across two chunks, a start on a busy port, a second server in
   one process, the page helper against the real server, quip auth, and that
   read-only endpoints stay open.
-- **`tests/cli.test.js`** — 7 new tests: hooks from before the token, hooks on
+- **`tests/cli.test.js`** — 9 new tests: hooks from before the token, hooks on
   another port, a current install left alone, a hook under the wrong event,
-  copies of a hook, a relative data dir, and the real hook command run in a
-  shell with a `'` in the data dir path.
+  copies of a hook, a relative data dir, the token on stdin and not in `curl`'s
+  arguments, a hook of the user's own that only names a `promptups` folder, and
+  the real hook command run in a shell with a `'` in the data dir path.
 - **`tests/auth.test.js`** (new) — 8 tests for `authFetch()`: no token, a page
   that cannot be read, a new token read and used, the token kept for the next
   call, no retry loop, the abort signal, and two requests refused together.
@@ -71,8 +72,8 @@ server logs a one-time explanation when a tokenless request arrives, and
 
 **The token is read at call time, not baked into `settings.json`.** Baking it in
 would put a live secret in a world-readable file and break on every restart.
-`$(cat ...)` puts it in curl's argv for the length of one 1-second request rather
-than in a long-lived process's argv.
+The hook pipes it to `curl` as a config line on stdin, so it is in no process's
+arguments, where `ps` would show it to every user on the machine.
 
 Fixing `init`'s staleness check also fixed a documented papercut: changing
 `--port` used to leave the hooks pointing at a dead port with `init` refusing to
@@ -137,3 +138,19 @@ One fault was not in the first two reviews. The token is new on every start, and
 open workout page reconnects to a restarted server by itself, so the page kept
 an old token: every set after a restart got a `401` and was not saved, with no
 message. `authFetch()` fixes this.
+
+The CodeRabbit review of the pushed branch (2026-12-05) found five more, all
+minor and all fixed:
+
+- The hook put the token into `curl`'s arguments for the length of the request.
+  Issue #7 asks for it not to be in `argv`. It now goes in on stdin.
+- `init` took any hook with `/promptups/` in it as its own, so it would have
+  rewritten a hook such as `cat ~/code/promptups/notes.md`. A hook is ours only
+  when it is a `curl` call to the start or stop endpoint on this machine.
+  `uninstall` uses the same rule.
+- The fix command in the `start` banner was `node bin/promptups.js init`, which
+  works only inside the checkout. It now has the full path of the CLI.
+- A refused save put `undefined` into the four stat cells. The page keeps the
+  old numbers and shows "set not saved: reload this page".
+- `CONTRIBUTING.md` said the tests need Node only. Two of them now need `sh`
+  and `curl`.

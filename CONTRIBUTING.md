@@ -16,7 +16,8 @@ The rest of this file is the long version.
 
 ## Setup
 
-Node 18 or newer. That is the entire list.
+Node 18 or newer, plus `sh` and `curl`, which the hooks need anyway. Two tests
+run a real hook command in a shell; they are skipped on Windows.
 
 ```bash
 git clone https://github.com/<your-fork>/promptups && cd promptups
@@ -29,7 +30,7 @@ will fail with `EUSAGE` — don't run it, there is nothing to install. Please do
 add a `package-lock.json` unless you are also adding a dependency, and expect to
 have to argue for the dependency.
 
-`npm test` is `node --test`, Node's built-in runner. 97 tests at the time of
+`npm test` is `node --test`, Node's built-in runner. 99 tests at the time of
 writing, about seven seconds. They need no network, no camera, no API key and no
 browser. CI runs the exact same command on Node 18, 20, 22 and 24, so if it
 passes locally it passes there.

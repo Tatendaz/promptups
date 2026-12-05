@@ -131,7 +131,14 @@ async function endSession(reason) {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(sessionPayload(done, reason)),
-    }).then((r) => r.json()).then(renderStats).catch(() => {});
+    })
+      .then((r) => {
+        // A refused save has no stats in it. Keep the old numbers and say so.
+        if (!r.ok) throw new Error(`save refused: ${r.status}`);
+        return r.json();
+      })
+      .then(renderStats)
+      .catch(() => setStatus("set not saved: reload this page"));
   }
 
   const line = banner.attention

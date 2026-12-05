@@ -74,13 +74,16 @@ were too long and too dense to follow. Shorter answers, plainer language.
   and removed the branch's own `Origin` check, which did the same job.
 - Fixed the five review findings and one more fault (an open page after a
   server restart). The feature entry lists them.
-- Added 16 tests. Put the old `bin/promptups.js` back and saw the 3 new CLI
+- Added 18 tests. Put the old `bin/promptups.js` back and saw the 3 new CLI
   tests fail, then restored it. Broke `readBody` on purpose and saw the
   split-character test fail.
 - Ran the CodeRabbit CLI review. It found 3 major and 1 minor. Fixed 3 of them
   with a test each, and saw each test fail on the unfixed code. The fourth
   (any local program can read the token from the page) is a limit of the
   design in issue #7; `docs/usage.md` now states it.
+- Pushed, and asked CodeRabbit for one review of the branch. It found 5 minor
+  findings. Fixed all 5, with a test for the two in `bin/promptups.js` that a
+  test can reach.
 - Ran a real server on a random port with a throwaway data dir and settings
   file: an old hook got `401` and the warning, `init` rewrote it, the new hook
   got `200`, a foreign `Origin` with the right token `403`, a `GET` `405`, a
