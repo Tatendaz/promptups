@@ -58,7 +58,7 @@ test("init rewrites hooks that predate the access token", async () => {
 test("init repairs hooks left pointing at a port nobody serves", async () => {
   // Install on the default port, then re-init on another one.
   const { dir, file, env } = tempSettings({});
-  await run("node", [bin, "init", "--yes"], { env, timeout: RUN_TIMEOUT });
+  await run("node", [bin, "init", "--yes", "--port=7887"], { env, timeout: RUN_TIMEOUT });
   const before = JSON.parse(fs.readFileSync(file, "utf8"));
   assert.match(JSON.stringify(before), /7887/);
 
@@ -154,6 +154,21 @@ test("the hook sends the token even when the data dir has a quote in its name", 
     fs.rmSync(dir, { recursive: true, force: true });
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
+});
+
+test("a relative data dir becomes a full path in the hook", async () => {
+  // Claude Code runs the hook from the folder you work in, not from the one
+  // where you ran `init`. A relative path to the token would not be found there.
+  const { dir, file, env } = tempSettings({});
+  await run("node", [bin, "init", "--yes"], {
+    env: { ...env, PROMPTUPS_DATA_DIR: "data" },
+    cwd: dir,
+    timeout: RUN_TIMEOUT,
+  });
+  const command = JSON.parse(fs.readFileSync(file, "utf8")).hooks.Stop[0].hooks[0].command;
+  const tokenPath = /\$\(cat '([^']+)'/.exec(command)[1];
+  assert.equal(tokenPath, path.join(fs.realpathSync(dir), "data", "token"));
+  fs.rmSync(dir, { recursive: true, force: true });
 });
 
 test("--help prints usage and exits 0 instead of starting the server", async () => {

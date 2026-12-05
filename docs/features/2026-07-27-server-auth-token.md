@@ -7,7 +7,7 @@
 Closes #7. The server now mints a random token at startup and requires it on
 `/promptups/start`, `/promptups/stop`, `POST /api/session` and `/api/quip`,
 alongside POST-only methods on `start` and `stop`. Read-only endpoints stay open.
-Tests: 67 on `main` → 96 (15 in `tests/server.test.js`, 6 in `tests/cli.test.js`,
+Tests: 67 on `main` → 97 (15 in `tests/server.test.js`, 7 in `tests/cli.test.js`,
 8 in the new `tests/auth.test.js`).
 
 ## Motivation
@@ -52,10 +52,10 @@ controls. No RCE and no camera access — but none of it required a bug either.
   character split across two chunks, a start on a busy port, a second server in
   one process, the page helper against the real server, quip auth, and that
   read-only endpoints stay open.
-- **`tests/cli.test.js`** — 6 new tests: hooks from before the token, hooks on
+- **`tests/cli.test.js`** — 7 new tests: hooks from before the token, hooks on
   another port, a current install left alone, a hook under the wrong event,
-  copies of a hook, and the real hook command run in a shell with a `'` in the
-  data dir path.
+  copies of a hook, a relative data dir, and the real hook command run in a
+  shell with a `'` in the data dir path.
 - **`tests/auth.test.js`** (new) — 8 tests for `authFetch()`: no token, a page
   that cannot be read, a new token read and used, the token kept for the next
   call, no retry loop, the abort signal, and two requests refused together.
@@ -121,7 +121,7 @@ Review findings fixed in the same pass:
 - Copies of a hook under one event were all rewritten and all kept (backup
   review, low).
 
-The CodeRabbit CLI review on 2026-12-05 added three more, all fixed:
+The two CodeRabbit CLI reviews on 2026-12-05 added five more, all fixed:
 
 - A second `promptups` on a busy port replaced the token file before it failed
   to bind, so the running server's hooks got a `401` from then on. The file is
@@ -129,6 +129,9 @@ The CodeRabbit CLI review on 2026-12-05 added three more, all fixed:
 - Two requests refused at the same moment: the second one found the token
   already changed and gave up. It now compares with the token it sent.
 - The fetch of the page for a new token ignored the caller's abort signal.
+- A relative `PROMPTUPS_DATA_DIR` went into the hook as a relative path, which
+  the hook could not find from another folder. The path is made absolute.
+- The `start` banner's fix command left out `--port` on a non-default port.
 
 One fault was not in the first two reviews. The token is new on every start, and an
 open workout page reconnects to a restarted server by itself, so the page kept

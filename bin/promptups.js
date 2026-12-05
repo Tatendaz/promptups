@@ -68,7 +68,8 @@ if (!COMMANDS.includes(cmd)) {
   process.exit(1);
 }
 
-const PORT = Number(opt("port", process.env.PROMPTUPS_PORT || 7887));
+const DEFAULT_PORT = 7887;
+const PORT = Number(opt("port", process.env.PROMPTUPS_PORT || DEFAULT_PORT));
 if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) {
   console.error(`Invalid port ${JSON.stringify(opt("port", process.env.PROMPTUPS_PORT))}: use --port=1-65535.`);
   process.exit(1);
@@ -237,7 +238,8 @@ function start() {
   AI coach:      ${process.env.PROMPTUPS_AI_COACH === "1" ? "on (claude -p, haiku)" : "off (pass --ai-coach)"}
   Hooks:         ${{
     current: "installed",
-    stale: "OUT OF DATE or incomplete — sets will not count.\n                 Fix: node bin/promptups.js init",
+    // Name the port: a plain `init` would write hooks for the default one.
+    stale: `OUT OF DATE or incomplete — sets will not count.\n                 Fix: node bin/promptups.js init${PORT === DEFAULT_PORT ? "" : ` --port=${PORT}`}`,
     none: "not installed — run: node bin/promptups.js init",
   }[hookStatus()]}
 

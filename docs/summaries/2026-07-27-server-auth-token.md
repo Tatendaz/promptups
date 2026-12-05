@@ -74,7 +74,7 @@ were too long and too dense to follow. Shorter answers, plainer language.
   and removed the branch's own `Origin` check, which did the same job.
 - Fixed the five review findings and one more fault (an open page after a
   server restart). The feature entry lists them.
-- Added 15 tests. Put the old `bin/promptups.js` back and saw the 3 new CLI
+- Added 16 tests. Put the old `bin/promptups.js` back and saw the 3 new CLI
   tests fail, then restored it. Broke `readBody` on purpose and saw the
   split-character test fail.
 - Ran the CodeRabbit CLI review. It found 3 major and 1 minor. Fixed 3 of them

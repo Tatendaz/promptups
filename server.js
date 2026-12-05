@@ -12,7 +12,9 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, "public");
-const DATA_DIR = process.env.PROMPTUPS_DATA_DIR || path.join(os.homedir(), ".promptups");
+// Made absolute once, here. `init` writes the token path into the hook commands,
+// and Claude Code runs those from whatever folder you are working in.
+const DATA_DIR = path.resolve(process.env.PROMPTUPS_DATA_DIR || path.join(os.homedir(), ".promptups"));
 const SESSIONS_FILE = path.join(DATA_DIR, "sessions.json");
 // Exported so the CLI can bake the resolved path into the hook commands, and so
 // the tests can read what the server actually minted.
