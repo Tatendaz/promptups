@@ -84,7 +84,7 @@ function sendJson(res, code, obj) {
   res.end(JSON.stringify(obj));
 }
 
-function serveStatic(req, res, urlPath) {
+function serveStatic(req, res, urlPath, token) {
   const rel = urlPath === "/" ? "index.html" : urlPath.replace(/^\/+/, "");
   const filePath = path.normalize(path.join(PUBLIC_DIR, rel));
   if (!filePath.startsWith(PUBLIC_DIR)) return sendJson(res, 403, { error: "forbidden" });
@@ -96,10 +96,10 @@ function serveStatic(req, res, urlPath) {
     // token would have to be unauthenticated to be useful — which would hand it
     // to the attacker too. A cross-origin page cannot read this HTML, so being
     // served it is itself the proof of local access.
-    if (filePath === path.join(PUBLIC_DIR, "index.html") && TOKEN) {
+    if (filePath === path.join(PUBLIC_DIR, "index.html") && token) {
       const html = buf
         .toString("utf8")
-        .replace("</head>", `  <meta name="promptups-token" content="${TOKEN}" />\n</head>`);
+        .replace("</head>", `  <meta name="promptups-token" content="${token}" />\n</head>`);
       res.writeHead(200, { "content-type": type, "cache-control": "no-store" });
       return res.end(html);
     }
@@ -113,7 +113,9 @@ function serveStatic(req, res, urlPath) {
 // no matter how much the caller sends.
 function readBody(req) {
   return new Promise((resolve) => {
-    let data = "";
+    // Chunks stay as Buffers and are decoded once at the end. Decoding each
+    // chunk on its own breaks a multi-byte character that is split across two.
+    let chunks = [];
     let bytes = 0;
     let done = false;
     let tooLarge = false;
@@ -126,17 +128,17 @@ function readBody(req) {
         // caller would see a network error instead of the reason it was
         // refused. Memory stays bounded either way: nothing more is kept.
         tooLarge = true;
-        data = "";
+        chunks = [];
         return;
       }
-      data += c;
+      chunks.push(c);
     });
     req.on("end", () => {
       if (done) return;
       done = true;
       if (tooLarge) return resolve({ ok: false, reason: "too_large" });
       try {
-        const body = JSON.parse(data || "{}");
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
         // A JSON body can be a string, number or array and still parse. Only an
         // object can carry the fields this endpoint reads.
         if (body === null || typeof body !== "object" || Array.isArray(body)) {
@@ -155,16 +157,46 @@ function readBody(req) {
   });
 }
 
+// The server binds to 127.0.0.1, but a page on another site can still reach it:
+// the browser sends cross-site requests without asking first, and a DNS
+// rebinding attack makes the attacker's own hostname resolve here. Two checks
+// close both. They run before the token check below.
+
+// DNS rebinding: the request reaches us, but the Host header still names the
+// attacker's domain. Only our own two spellings are accepted. This also keeps
+// the token out of a rebound page: index.html is refused before it is served.
+function hostAllowed(req, port) {
+  const host = req.headers.host;
+  return host === `127.0.0.1:${port}` || host === `localhost:${port}`;
+}
+
+// A browser labels every request with Sec-Fetch-Site and sends Origin on
+// cross-origin ones; curl sends neither. So a missing header is the hook, and a
+// present one has to say the request came from our own page.
+function crossSite(req, port) {
+  const site = req.headers["sec-fetch-site"];
+  if (site && site !== "same-origin" && site !== "none") return true;
+  const origin = req.headers.origin;
+  return Boolean(origin) && origin !== `http://127.0.0.1:${port}` && origin !== `http://localhost:${port}`;
+}
+
+// Everything that changes state, spends the Claude quota, or returns data.
+// Static files stay open so a link to the app from another page still loads it.
+function isEndpoint(pathname) {
+  return pathname.startsWith("/promptups/") || pathname.startsWith("/api/") || pathname === "/events";
+}
+
 // ---------------------------------------------------------------------------
 // Capability token.
 //
-// Every state-changing endpoint below is reachable by any page the user visits:
-// the port is fixed, and a cross-origin POST with a CORS-safelisted content type
-// is not preflighted, so the browser sends it before any policy is consulted.
-// The token is what makes "can reach it" different from "may use it".
+// The two checks above stop a web page. They do not stop another program on
+// this machine, and an old browser sends neither header on a plain GET. The
+// token is what makes "can reach it" different from "may use it".
+//
+// One server per data dir: every start writes a new token to TOKEN_FILE, and
+// the hooks read that file. A second server on the same PROMPTUPS_DATA_DIR
+// takes the hooks away from the first. Give each its own data dir.
 // ---------------------------------------------------------------------------
-
-let TOKEN = null;
 
 function mintToken() {
   const token = crypto.randomBytes(32).toString("hex"); // 256 bits
@@ -176,10 +208,10 @@ function mintToken() {
   return token;
 }
 
-function tokenMatches(supplied) {
-  if (typeof supplied !== "string" || !TOKEN) return false;
+function tokenMatches(supplied, token) {
+  if (typeof supplied !== "string" || !token) return false;
   const a = Buffer.from(supplied);
-  const b = Buffer.from(TOKEN);
+  const b = Buffer.from(token);
   // timingSafeEqual throws on a length mismatch, so the lengths are compared
   // first. Length is not a secret; the value is.
   if (a.length !== b.length) return false;
@@ -190,14 +222,6 @@ function bearer(req) {
   const header = req.headers.authorization || "";
   const match = /^Bearer\s+(\S+)$/i.exec(header);
   return match ? match[1] : null;
-}
-
-// A browser attaches Origin to cross-origin requests; curl attaches none. So an
-// absent Origin is the hook, and a present one has to be ours.
-function originAllowed(req, port) {
-  const origin = req.headers.origin;
-  if (!origin) return true;
-  return origin === `http://127.0.0.1:${port}` || origin === `http://localhost:${port}`;
 }
 
 // Hooks written by an older `init` carry no token. They also end in `|| true`
@@ -215,14 +239,11 @@ function warnStaleHook(pathname) {
 }
 
 // Returns true when the request may proceed; otherwise it has already answered.
-function authorize(req, res, port, pathname) {
-  if (!originAllowed(req, port)) {
-    sendJson(res, 403, { error: "forbidden origin" });
-    return false;
-  }
+// The Host and cross-site checks have already run by the time this is called.
+function authorize(req, res, token, pathname) {
   const supplied = bearer(req);
   if (supplied === null) warnStaleHook(pathname);
-  if (!tokenMatches(supplied)) {
+  if (!tokenMatches(supplied, token)) {
     sendJson(res, 401, { error: "unauthorized" });
     return false;
   }
@@ -230,7 +251,9 @@ function authorize(req, res, port, pathname) {
 }
 
 export function startServer(port) {
-  TOKEN = mintToken();
+  // Held by this server only, so a second startServer() in one process cannot
+  // change what this one accepts.
+  const token = mintToken();
 
   const server = http.createServer(async (req, res) => {
     try {
@@ -242,20 +265,22 @@ export function startServer(port) {
     }
   });
 
-  // The port actually bound, which is not `port` when the caller passed 0 to
-  // get an ephemeral one. The Origin allowlist is built from this, so asking
-  // for port 0 must not silently make every browser request look foreign.
-  const boundPort = () => server.address()?.port ?? port;
-
   async function handle(req, res) {
-    const url = new URL(req.url, `http://127.0.0.1:${boundPort()}`);
+    // The port actually bound, which is not `port` when the caller passed 0.
+    const boundPort = server.address()?.port ?? port;
+    const url = new URL(req.url, `http://127.0.0.1:${boundPort}`);
+
+    if (!hostAllowed(req, boundPort)) return sendJson(res, 403, { error: "forbidden host" });
+    if (isEndpoint(url.pathname) && crossSite(req, boundPort)) {
+      return sendJson(res, 403, { error: "forbidden origin" });
+    }
 
     // Event bus: the hooks hit these. POST only — when GET was allowed, a bare
     // <img src> on any page fired them, and an image load is not something CORS
     // ever prevented.
     if (url.pathname === "/promptups/start" || url.pathname === "/promptups/stop") {
       if (req.method !== "POST") return sendJson(res, 405, { error: "method not allowed" });
-      if (!authorize(req, res, boundPort(), url.pathname)) return;
+      if (!authorize(req, res, token, url.pathname)) return;
 
       if (url.pathname === "/promptups/start") {
         state = { thinking: true, startedAt: Date.now(), reason: null };
@@ -291,7 +316,7 @@ export function startServer(port) {
       if (process.env.PROMPTUPS_AI_COACH !== "1") return sendJson(res, 200, { quip: null });
       // Authorized even though it changes no local state: it spends the user's
       // Claude quota and puts caller-supplied text into a prompt sent upstream.
-      if (!authorize(req, res, boundPort(), url.pathname)) return;
+      if (!authorize(req, res, token, url.pathname)) return;
       const reps = url.searchParams.get("reps") || "0";
       const exercise = url.searchParams.get("exercise") || "squats";
       const moment = url.searchParams.get("moment") || "done";
@@ -312,7 +337,7 @@ export function startServer(port) {
     }
 
     if (url.pathname === "/api/session" && req.method === "POST") {
-      if (!authorize(req, res, boundPort(), url.pathname)) return;
+      if (!authorize(req, res, token, url.pathname)) return;
 
       const result = await readBody(req);
       if (!result.ok) {
@@ -339,7 +364,7 @@ export function startServer(port) {
       return sendJson(res, 200, aggregateStats());
     }
 
-    return serveStatic(req, res, url.pathname);
+    return serveStatic(req, res, url.pathname, token);
   }
 
   // Keep idle SSE connections alive through proxies and sleep/wake.

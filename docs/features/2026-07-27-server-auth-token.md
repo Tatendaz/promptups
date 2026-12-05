@@ -6,8 +6,9 @@
 ## Summary
 Closes #7. The server now mints a random token at startup and requires it on
 `/promptups/start`, `/promptups/stop`, `POST /api/session` and `/api/quip`,
-alongside an `Origin` check and POST-only methods. Read-only endpoints stay open.
-Tests: 57 → 68.
+alongside POST-only methods on `start` and `stop`. Read-only endpoints stay open.
+Tests: 67 on `main` → 93 (14 in `tests/server.test.js`, 6 in `tests/cli.test.js`,
+6 in the new `tests/auth.test.js`).
 
 ## Motivation
 `server.js` had no authentication and no `Origin` validation anywhere. The port
@@ -28,21 +29,37 @@ controls. No RCE and no camera access — but none of it required a bug either.
 
 ## What changed
 - **`server.js`** — token minted from `crypto.randomBytes(32)` at startup, written
-  `0600` to `token` in `$PROMPTUPS_DATA_DIR`. Compared with `timingSafeEqual`.
-  `authorize()` checks `Origin` then the bearer token, and answers before any
+  `0600` to `token` in `$PROMPTUPS_DATA_DIR`, and held inside `startServer()` so
+  a second server in the same process cannot change it. Compared with
+  `timingSafeEqual`. `authorize()` checks the bearer token and answers before any
   body is read. `start`/`stop` are POST-only. `/api/session` gained a 64 KB body
-  cap (`413`), a non-object-body rejection, and reps bounds (`400`).
+  cap (`413`), a non-object-body rejection, and reps bounds (`400`). `readBody`
+  collects the chunks as Buffers and decodes them once.
 - **`public/auth.js`** (new) — reads the token from the `<meta>` tag the server
   injects into `index.html`. Lazy and guarded, because `coach.js` imports it and
   is unit-tested under `node:test`, where `document` does not exist.
-- **`public/app.js`, `public/coach.js`** — send the header on their two calls.
+  `authFetch()` sends the token and, on a `401`, reads the page again for the
+  current token and repeats the request once.
+- **`public/app.js`, `public/coach.js`** — make their two calls through `authFetch()`.
 - **`bin/promptups.js`** — hooks read the token file at call time via `$(cat ...)`,
-  so a restart doesn't require re-running `init`. `init` now detects hooks that
-  differ from what it would write today and offers to rewrite them.
-- **`tests/server.test.js`** — 11 new tests: no token, wrong token (including one
+  so a restart doesn't require re-running `init`. `init` compares each hook with
+  the command for its own event and offers to rewrite the ones that differ. It
+  also leaves one PromptUps hook per event when it finds copies. The token path
+  is shell-quoted.
+- **`tests/server.test.js`** — 14 new tests: no token, wrong token (including one
   of the right length), foreign origin, allowed origins, GET on start/stop, file
-  mode, meta injection and `no-store`, oversized body, record sanity, quip auth,
-  and that read-only endpoints stay open.
+  mode, meta injection and `no-store`, oversized body, record sanity, a
+  character split across two chunks, a second server in one process, the page
+  helper against the real server, quip auth, and that read-only endpoints stay
+  open.
+- **`tests/cli.test.js`** — 6 new tests: hooks from before the token, hooks on
+  another port, a current install left alone, a hook under the wrong event,
+  copies of a hook, and the real hook command run in a shell with a `'` in the
+  data dir path.
+- **`tests/auth.test.js`** (new) — 6 tests for `authFetch()`: no token, a page
+  that cannot be read, a new token read and used, the token kept for the next
+  call, and no retry loop.
+- **`docs/usage.md`** — the access token section and its three limits.
 
 ## Notes
 **The migration was the risky part, not the auth.** Hooks written by an older
@@ -66,3 +83,37 @@ by the same mechanism.
 `/events` is deliberately left open. It is read-only, and `EventSource` cannot
 send headers, so protecting it needs a different mechanism than the rest. The
 worst it leaks is when you are prompting.
+
+## Changes on 2026-12-05, before the merge
+The branch sat open from July. In October, #17 added a `Host` check and a
+cross-site check (`Sec-Fetch-Site`, `Origin`) to `main`. This branch was merged
+with `main` and now keeps both:
+
+- `authorize()` no longer checks `Origin` itself. The cross-site check from #17
+  runs first, on every endpoint, and it is the stricter of the two.
+- The `Host` check answers the backup review's one medium finding: a
+  DNS-rebound page is refused `index.html`, so it cannot read the token.
+
+What the token still adds on top of #17: another local program or user account
+cannot call the endpoints, and a browser that sends neither `Sec-Fetch-Site`
+nor `Origin` on a `GET` (Safari before 16.4) can no longer fire `start` or
+`/api/quip` from an `<img>` tag.
+
+Review findings fixed in the same pass:
+
+- `isCurrent()` accepted any of the three commands under any event, so the
+  start command under `Stop` counted as installed (CodeRabbit, major).
+- `readBody` decoded each chunk on its own, which breaks a multi-byte character
+  split across two chunks (CodeRabbit, minor).
+- The token was module state shared by every `startServer()` call (CodeRabbit,
+  minor). It is per server now. The token file is still one per data dir, and
+  `docs/usage.md` says so.
+- A `'` in the data dir path broke the hook command, with no message (backup
+  review, low).
+- Copies of a hook under one event were all rewritten and all kept (backup
+  review, low).
+
+One fault was not in either review. The token is new on every start, and an
+open workout page reconnects to a restarted server by itself, so the page kept
+an old token: every set after a restart got a `401` and was not saved, with no
+message. `authFetch()` fixes this.

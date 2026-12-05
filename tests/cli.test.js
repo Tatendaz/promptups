@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { execFile } from "node:child_process";
@@ -78,6 +79,81 @@ test("init leaves a complete, current install alone", async () => {
   assert.match(stdout, /already installed and up to date/i);
   assert.equal(fs.readFileSync(file, "utf8"), first, "a no-op init must not rewrite the file");
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("init repairs a hook that sits under the wrong event", async () => {
+  // Install, then swap two commands: the start command now fires on Stop.
+  // Each command is one PromptUps would write, only not for that event.
+  const { dir, file, env } = tempSettings({});
+  await run("node", [bin, "init", "--yes"], { env, timeout: RUN_TIMEOUT });
+  const good = JSON.parse(fs.readFileSync(file, "utf8"));
+  const startCommand = good.hooks.UserPromptSubmit[0].hooks[0].command;
+  const stopCommand = good.hooks.Stop[0].hooks[0].command;
+  const swapped = structuredClone(good);
+  swapped.hooks.UserPromptSubmit[0].hooks[0].command = stopCommand;
+  swapped.hooks.Stop[0].hooks[0].command = startCommand;
+  fs.writeFileSync(file, JSON.stringify(swapped, null, 2));
+
+  const { stdout } = await run("node", [bin, "init", "--yes"], { env, timeout: RUN_TIMEOUT });
+  assert.match(stdout, /updates 2 existing hook/i, "a swapped pair must not count as installed");
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), good);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("init leaves one hook per event when it finds copies", async () => {
+  // Two copies under Stop: one from before the token, one current. A third
+  // hook that is not ours shares an entry with a copy and must survive.
+  const { dir, file, env } = tempSettings({});
+  await run("node", [bin, "init", "--yes"], { env, timeout: RUN_TIMEOUT });
+  const settings = JSON.parse(fs.readFileSync(file, "utf8"));
+  const current = settings.hooks.Stop[0].hooks[0].command;
+  settings.hooks.Stop = [
+    { hooks: [{ type: "command", command: "curl -s 'http://127.0.0.1:7887/promptups/stop?reason=done' || true" }] },
+    { hooks: [{ type: "command", command: "echo mine" }, { type: "command", command: current }] },
+    { hooks: [{ type: "command", command: current }] },
+  ];
+  fs.writeFileSync(file, JSON.stringify(settings, null, 2));
+
+  await run("node", [bin, "init", "--yes"], { env, timeout: RUN_TIMEOUT });
+  const after = JSON.parse(fs.readFileSync(file, "utf8"));
+  const commands = after.hooks.Stop.flatMap((e) => e.hooks.map((h) => h.command));
+  assert.deepEqual(commands, [current, "echo mine"], "one of ours, and the user's own hook");
+  assert.equal(after.hooks.Stop.length, 2, "an entry left with no hooks is removed");
+
+  const { stdout } = await run("node", [bin, "init", "--yes"], { env, timeout: RUN_TIMEOUT });
+  assert.match(stdout, /already installed and up to date/i);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("the hook sends the token even when the data dir has a quote in its name", async () => {
+  // Run the real hook command in a real shell, against a server that records
+  // what arrives. A path like /Users/o'brien used to end the quoted string.
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "promptups-o'brien-"));
+  fs.writeFileSync(path.join(dataDir, "token"), "token-from-file");
+  const seen = [];
+  const receiver = http.createServer((req, res) => {
+    seen.push([req.method, req.url, req.headers.authorization]);
+    res.end("{}");
+  });
+  await new Promise((resolve) => receiver.listen(0, "127.0.0.1", resolve));
+  const { port } = receiver.address();
+
+  const { dir, file, env } = tempSettings({});
+  try {
+    await run("node", [bin, "init", "--yes", `--port=${port}`], {
+      env: { ...env, PROMPTUPS_DATA_DIR: dataDir },
+      timeout: RUN_TIMEOUT,
+    });
+    const settings = JSON.parse(fs.readFileSync(file, "utf8"));
+    // No `|| true` and no redirect, so a shell syntax error fails the test.
+    const command = settings.hooks.UserPromptSubmit[0].hooks[0].command.replace(" >/dev/null 2>&1 || true", "");
+    await run("sh", ["-c", command], { timeout: RUN_TIMEOUT });
+    assert.deepEqual(seen, [["POST", "/promptups/start", "Bearer token-from-file"]]);
+  } finally {
+    receiver.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
 });
 
 test("--help prints usage and exits 0 instead of starting the server", async () => {

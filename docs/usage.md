@@ -43,17 +43,28 @@ something — `/promptups/start`, `/promptups/stop`, `POST /api/session` and
 into the page it serves; the hooks get it by reading the file at call time,
 which is why a restart does not mean re-running `init`.
 
-This exists because the server listens on a fixed, guessable port with no
-password. Any website you happened to have open could otherwise start and stop
-your sets, write fake records into your stats, or — with `--ai-coach` — spend
-your Claude quota. None of that needed a bug; it was just what an open endpoint
-on `localhost` allows.
+The checks in [Requests from other websites](#requests-from-other-websites)
+stop a web page. The token covers what they leave: another program on your
+machine, another user account on a shared machine, and a browser old enough to
+send neither `Sec-Fetch-Site` nor `Origin` on a plain `GET` (Safari before
+16.4). `start` and `stop` also refuse anything but `POST` now, with a `405`.
 
 **If you installed the hooks before this landed, re-run `promptups init`.** It
 now detects out-of-date hooks and offers to rewrite them, and `promptups start`
 prints `Hooks: OUT OF DATE` when it sees them. Without that, an old hook is
 rejected and Claude Code never shows it, because the hooks are written to fail
 quietly — your sets would simply stop counting.
+
+Three limits to know:
+
+- **One server per data dir.** Each start replaces the `token` file, and the
+  hooks read that file. A second server on the same `PROMPTUPS_DATA_DIR` takes
+  the hooks away from the first, so give each its own directory.
+- **Use the same `PROMPTUPS_DATA_DIR` for `init` and `start`.** `init` writes
+  the path of the token file into the hook commands.
+- **A workout page left open across a restart keeps working.** Its token is
+  the old one, so its first request gets a `401`; the page then reads itself
+  again for the new token and repeats the request once.
 
 ## The Notification trade-off
 
@@ -118,3 +129,25 @@ node bin/promptups.js --ai-coach
 ```
 
 Mute it with the `voice` button. Your household has opinions too.
+
+## Requests from other websites
+
+The server listens on `127.0.0.1` only, but a page you visit in the same
+browser can still send it requests. Two checks in
+[`server.js`](../server.js) stop that:
+
+- The `Host` header must be `127.0.0.1:<port>` or `localhost:<port>`. This
+  blocks DNS rebinding, where a hostile domain is made to resolve to your
+  machine so its page can read the replies.
+- On `/promptups/*`, `/api/*` and `/events`, a request that a browser marks as
+  coming from another site (`Sec-Fetch-Site` other than `same-origin` or
+  `none`, or a foreign `Origin`) gets a `403`. The hooks are `curl` calls,
+  which send neither header, so these two checks never refuse them.
+
+Both checks run before [the access token](#the-access-token) is looked at, on
+every request. The `Host` check is also what keeps the token away from a
+rebound page: that page is refused `index.html`, which is where the token is.
+
+The workout page itself stays open to links from other sites. Serving HTML to
+another site's page gives that page nothing, because the browser does not let
+it read the response.

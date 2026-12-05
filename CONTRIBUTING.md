@@ -29,7 +29,7 @@ will fail with `EUSAGE` — don't run it, there is nothing to install. Please do
 add a `package-lock.json` unless you are also adding a dependency, and expect to
 have to argue for the dependency.
 
-`npm test` is `node --test`, Node's built-in runner. 57 tests at the time of
+`npm test` is `node --test`, Node's built-in runner. 93 tests at the time of
 writing, about seven seconds. They need no network, no camera, no API key and no
 browser. CI runs the exact same command on Node 18, 20, 22 and 24, so if it
 passes locally it passes there.
@@ -113,6 +113,7 @@ anything with a decision in it lives in a module that node:test can import:
 | [`public/reps.js`](public/reps.js) | pose geometry, the rep-counting state machine |
 | [`public/session.js`](public/session.js) | set lifecycle, SSE event routing, timer/banner/camera-picker logic |
 | [`public/coach.js`](public/coach.js) | line banks, the shuffle bag, the AI-coach fallback |
+| [`public/auth.js`](public/auth.js) | the page's access token, and the request helper that sends it |
 | `public/app.js` | wiring only — it should read as a list of delegations |
 
 If your change belongs in `app.js`, the odds are good that the interesting half

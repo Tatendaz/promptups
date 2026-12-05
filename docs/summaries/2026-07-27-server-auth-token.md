@@ -58,3 +58,37 @@ were too long and too dense to follow. Shorter answers, plainer language.
 - **Made "current" mean byte-identical to what `init` would write today**, rather
   than "contains an Authorization header". One rule catches both a missing token
   and a stale port, and it fixed the documented `--port` trap for free.
+
+## Second session, 2026-12-05
+
+### Prompts
+1. "For PRs like 187 waiting on owner, always run a Fable agent and let the
+   Fable agent test, do fixes if any, and merge." (owner's standing rule, 2026-12-05)
+2. "Your PR: Tatendaz/promptups#8 (owner PR from July: require a capability
+   token on the endpoints that change things; every user must rerun promptups init)."
+
+### Steps taken
+- Read the PR, issue #7, the five open review threads, and #17, which landed on
+  `main` in October and conflicted with this branch in `server.js`.
+- Merged `main` into the branch. Kept the `Host` and cross-site checks from #17
+  and removed the branch's own `Origin` check, which did the same job.
+- Fixed the five review findings and one more fault (an open page after a
+  server restart). The feature entry lists them.
+- Added 12 tests. Put the old `bin/promptups.js` back and saw the 3 new CLI
+  tests fail, then restored it. Broke `readBody` on purpose and saw the
+  split-character test fail.
+- Ran a real server on a random port with a throwaway data dir and settings
+  file: an old hook got `401` and the warning, `init` rewrote it, the new hook
+  got `200`, a foreign `Origin` with the right token `403`, a `GET` `405`, a
+  rebound `Host` `403` with no token in the reply, an 88 KB body `413`.
+
+### Decisions
+- **Merge it.** `npm view promptups` returns 404, so nobody has installed it
+  from npm. A user who cloned the repo runs `promptups init` once, and three
+  places tell them to: `init`, the `start` banner, and the server log.
+- **Keep a new token on every start**, as issue #7 asks, and make the page
+  fetch the new one. Keeping one token across restarts would also have fixed
+  the open-page fault, but it drops a property the issue lists.
+- **A merge commit, not a rebase.** It needs no force-push, and the PR is
+  squashed on merge.
+- **`/events` stays open**, as before. #17 already refuses it to other sites.

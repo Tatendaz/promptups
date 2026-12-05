@@ -83,7 +83,11 @@ const SETTINGS = process.env.PROMPTUPS_SETTINGS || path.join(os.homedir(), ".cla
 // shell into curl's argv for the length of one 1-second request. Baking the
 // literal token into settings.json would instead leave it on disk in a
 // world-readable file.
-const AUTH = `-H "Authorization: Bearer $(cat '${TOKEN_FILE}' 2>/dev/null)"`;
+// The path sits inside single quotes in a shell command. A quote in the path
+// (a home folder like /Users/o'brien) would end the string early, and the hook
+// would then fail with no message because of `|| true`.
+const shellQuote = (text) => `'${String(text).replace(/'/g, `'\\''`)}'`;
+const AUTH = `-H "Authorization: Bearer $(cat ${shellQuote(TOKEN_FILE)} 2>/dev/null)"`;
 const hook = (pathAndQuery) =>
   `curl -s -m 1 -X POST ${AUTH} 'http://127.0.0.1:${PORT}${pathAndQuery}' >/dev/null 2>&1 || true`;
 
@@ -94,11 +98,24 @@ const HOOK_EVENTS = {
 };
 
 // A hook that matches MARKER is ours, but "ours" is not the same as "still
-// works": it may predate the token, or point at a port we are no longer serving.
-// Current means byte-identical to what we would write right now, which catches
-// both without needing a rule per failure mode.
-const DESIRED = new Set(Object.values(HOOK_EVENTS));
-const isCurrent = (command) => DESIRED.has(String(command));
+// works": it may predate the token, point at a port we are no longer serving,
+// or sit under the wrong event. Current means byte-identical to what we would
+// write for that event right now, which catches all three with one rule.
+const isCurrent = (command, event) => String(command) === HOOK_EVENTS[event];
+
+// Our hooks under one event, in file order.
+const oursFor = (settings, event) =>
+  (settings.hooks?.[event] || []).flatMap((e) =>
+    (e.hooks || []).filter((h) => String(h.command).includes(MARKER))
+  );
+
+// "none" | "stale" | "current" for one event. More than one of our hooks under
+// an event is stale too: each copy fires, so every prompt would start a set twice.
+function eventStatus(settings, event) {
+  const ours = oursFor(settings, event);
+  if (ours.length === 0) return "none";
+  return ours.length === 1 && isCurrent(ours[0].command, event) ? "current" : "stale";
+}
 
 function readSettings() {
   try {
@@ -133,12 +150,10 @@ async function init() {
   const additions = [];
   const stale = [];
   for (const [event, command] of Object.entries(HOOK_EVENTS)) {
-    const entries = (settings.hooks[event] = settings.hooks[event] || []);
-    const ours = entries.flatMap((e) =>
-      (e.hooks || []).filter((h) => String(h.command).includes(MARKER))
-    );
-    if (ours.length === 0) additions.push([event, command]);
-    else if (ours.some((h) => !isCurrent(h.command))) stale.push([event, command, ours]);
+    settings.hooks[event] = settings.hooks[event] || [];
+    const status = eventStatus(settings, event);
+    if (status === "none") additions.push([event, command]);
+    else if (status === "stale") stale.push([event, command]);
   }
 
   if (additions.length === 0 && stale.length === 0) {
@@ -152,10 +167,10 @@ async function init() {
   }
   if (stale.length) {
     console.log(`This updates ${stale.length} existing hook(s) in ${SETTINGS}.\n`);
-    console.log("They don't match what PromptUps would write now — either they predate");
-    console.log("the access token, or they point at a different port. Both fail the same");
-    console.log("way: silently, because a failing hook is deliberately invisible to Claude");
-    console.log("Code, so your sets just stop counting. The new commands:\n");
+    console.log("They don't match what PromptUps would write now: they predate the access");
+    console.log("token, point at a different port, or are there more than once. The first");
+    console.log("two fail silently, because a failing hook is deliberately invisible to");
+    console.log("Claude Code, so your sets just stop counting. The new commands:\n");
     for (const [event, command] of stale) console.log(`  ${event}\n    ${command}\n`);
   }
   console.log("Each pings the local PromptUps server and gives up after 1 second,");
@@ -170,8 +185,15 @@ async function init() {
   for (const [event, command] of additions) {
     settings.hooks[event].push({ hooks: [{ type: "command", command }] });
   }
-  for (const [, command, ours] of stale) {
-    for (const h of ours) h.command = command;
+  for (const [event, command] of stale) {
+    // Keep the first of our hooks and give it the current command. Drop any
+    // other copy, and any entry that is left with no hooks at all.
+    const [keep, ...extra] = oursFor(settings, event);
+    keep.command = command;
+    for (const entry of settings.hooks[event]) {
+      if (entry.hooks) entry.hooks = entry.hooks.filter((h) => !extra.includes(h));
+    }
+    settings.hooks[event] = settings.hooks[event].filter((e) => !e.hooks || e.hooks.length > 0);
   }
   fs.mkdirSync(path.dirname(SETTINGS), { recursive: true });
   fs.writeFileSync(SETTINGS, JSON.stringify(settings, null, 2));
@@ -236,17 +258,12 @@ function start() {
 // the server now rejects them.
 function hookStatus() {
   const settings = readSettings();
-  const ours = Object.entries(HOOK_EVENTS).map(([event]) =>
-    (settings.hooks?.[event] || []).flatMap((e) =>
-      (e.hooks || []).filter((h) => String(h.command).includes(MARKER))
-    )
-  );
-  if (ours.every((hooks) => hooks.length === 0)) return "none";
+  const statuses = Object.keys(HOOK_EVENTS).map((event) => eventStatus(settings, event));
+  if (statuses.every((status) => status === "none")) return "none";
   // Every one of the three events must be present *and* match. A partial
   // install is stale, not current: with only Stop wired up, sets would never
   // start, and reporting "installed" would send you looking anywhere but here.
-  const complete = ours.every((hooks) => hooks.length > 0 && hooks.every((h) => isCurrent(h.command)));
-  return complete ? "current" : "stale";
+  return statuses.every((status) => status === "current") ? "current" : "stale";
 }
 
 // cmd is already validated against COMMANDS above, so `else` can only be "start".
